@@ -152,3 +152,29 @@ if ("serviceWorker" in navigator) {
             .catch(error => console.error(error));
     });
 }
+
+// Register RESQ-LINK service worker
+
+if ("serviceWorker" in navigator) {
+
+    window.addEventListener("load", function() {
+
+        navigator.serviceWorker.register("./service-worker.js")
+
+            .then(function(registration) {
+                console.log(
+                    "RESQ-LINK App Ready:",
+                    registration.scope
+                );
+            })
+
+            .catch(function(error) {
+                console.error(
+                    "Service Worker Error:",
+                    error
+                );
+            });
+
+    });
+
+}
