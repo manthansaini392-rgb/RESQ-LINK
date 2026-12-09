@@ -5,15 +5,17 @@ const locationStatus = document.getElementById("locationStatus");
 const coordinates = document.getElementById("coordinates");
 const form = document.getElementById("sosForm");
 
-// ESP32 Bluetooth configuration
-const SERVICE_UUID = "12345678-1234-1234-1234-123456789000";
-const CHARACTERISTIC_UUID = "12345678-1234-1234-1234-123456789001";
+const SERVICE_UUID =
+    "12345678-1234-1234-1234-123456789000";
+
+const CHARACTERISTIC_UUID =
+    "12345678-1234-1234-1234-123456789001";
 
 let userLocation = null;
 let bleDevice = null;
 let bleCharacteristic = null;
 
-// Create Bluetooth controls without changing HTML
+// Create Bluetooth button
 const connectBtn = document.createElement("button");
 connectBtn.type = "button";
 connectBtn.className = "location-btn";
@@ -26,77 +28,59 @@ bleStatus.textContent = "Bluetooth not connected.";
 locationBtn.insertAdjacentElement("afterend", connectBtn);
 connectBtn.insertAdjacentElement("afterend", bleStatus);
 
+
 // CONNECT TO ESP32
 connectBtn.addEventListener("click", async function () {
-
-    if (!navigator.bluetooth) {
-        bleStatus.textContent =
-            "Web Bluetooth is not supported in this browser.";
-        return;
-    }
-
     try {
+        if (!navigator.bluetooth) {
+            throw new Error("Web Bluetooth is not supported. Use Chrome on Android.");
+        }
+
         connectBtn.disabled = true;
-        bleStatus.textContent = "Searching for RESQ-LINK ESP32...";
+        bleStatus.textContent = "Searching for ESP32...";
 
         bleDevice = await navigator.bluetooth.requestDevice({
             filters: [{ services: [SERVICE_UUID] }]
         });
 
-        bleStatus.textContent = "Connecting to ESP32...";
+        bleDevice.addEventListener(
+            "gattserverdisconnected",
+            function () {
+                bleCharacteristic = null;
+                connectBtn.disabled = false;
+                connectBtn.textContent = "CONNECT TO ESP32";
+                bleStatus.textContent = "ESP32 disconnected.";
+            }
+        );
+
+        bleStatus.textContent = "Connecting...";
 
         const server = await bleDevice.gatt.connect();
-
         const service = await server.getPrimaryService(SERVICE_UUID);
 
         bleCharacteristic =
             await service.getCharacteristic(CHARACTERISTIC_UUID);
 
-        // Send a short test message (fits in the default BLE packet)
-        const testMessage = new TextEncoder().encode(
-            "BLE_TEST_FROM_PHONE"
-        );
+        const test = new TextEncoder().encode("BLE_TEST_FROM_PHONE");
 
-        if (bleCharacteristic.writeValueWithResponse) {
-            await bleCharacteristic.writeValueWithResponse(testMessage);
-        } else {
-            await bleCharacteristic.writeValue(testMessage);
-        }
+        await bleCharacteristic.writeValueWithResponse(test);
 
-        bleStatus.textContent =
-            "Connected! Test message sent to ESP32.";
-
+        bleStatus.textContent = "ESP32 connected successfully!";
         connectBtn.textContent = "ESP32 CONNECTED";
 
     } catch (error) {
-
-        console.error("Bluetooth error:", error);
-
-        bleStatus.textContent =
-            "Bluetooth connection failed: " + error.message;
-
+        console.error(error);
+        bleStatus.textContent = "Bluetooth error: " + error.message;
         connectBtn.disabled = false;
     }
 });
 
-// Handle Bluetooth disconnection
-function handleDisconnect() {
-    bleCharacteristic = null;
-    connectBtn.disabled = false;
-    connectBtn.textContent = "CONNECT TO ESP32";
-    bleStatus.textContent = "ESP32 disconnected.";
-}
 
-if (navigator.bluetooth) {
-    // Device is assigned after selection in the connection handler.
-}
-
-// GET PHONE GPS LOCATION
+// CAPTURE PHONE GPS
 locationBtn.addEventListener("click", function () {
 
     if (!navigator.geolocation) {
-        locationStatus.textContent =
-            "GPS location is not supported by this browser.";
+        locationStatus.textContent = "GPS is not supported.";
         return;
     }
 
@@ -106,44 +90,29 @@ locationBtn.addEventListener("click", function () {
     navigator.geolocation.getCurrentPosition(
 
         function (position) {
-
-            const latitude = position.coords.latitude;
-            const longitude = position.coords.longitude;
-            const accuracy = position.coords.accuracy;
-
             userLocation = {
-                latitude: latitude,
-                longitude: longitude,
-                accuracy: accuracy
+                latitude: position.coords.latitude,
+                longitude: position.coords.longitude,
+                accuracy: position.coords.accuracy
             };
 
             coordinates.innerHTML =
-                "Latitude: " + latitude.toFixed(6) +
-                "<br>Longitude: " + longitude.toFixed(6) +
-                "<br>Accuracy: " + Math.round(accuracy) + " metres";
+                "Latitude: " + userLocation.latitude.toFixed(6) +
+                "<br>Longitude: " + userLocation.longitude.toFixed(6) +
+                "<br>Accuracy: " +
+                Math.round(userLocation.accuracy) + " metres";
 
             locationStatus.textContent =
                 "Location captured successfully.";
 
             locationBtn.textContent = "LOCATION UPDATED";
-
-            sosBtn.disabled = false;
             locationBtn.disabled = false;
+            sosBtn.disabled = false;
         },
 
         function (error) {
-
-            let message = "Unable to obtain location.";
-
-            if (error.code === 1) {
-                message = "Location permission denied.";
-            } else if (error.code === 2) {
-                message = "Location information unavailable.";
-            } else if (error.code === 3) {
-                message = "Location request timed out.";
-            }
-
-            locationStatus.textContent = message;
+            locationStatus.textContent =
+                "GPS error: " + error.message;
             locationBtn.disabled = false;
         },
 
@@ -155,13 +124,36 @@ locationBtn.addEventListener("click", function () {
     );
 });
 
-// PREPARE SOS REQUEST
-form.addEventListener("submit", function (event) {
+
+// SEND SOS IN SMALL BLE PACKETS
+async function sendSOS(data) {
+
+    if (!bleCharacteristic) {
+        throw new Error("Connect to ESP32 first.");
+    }
+
+    const message = JSON.stringify(data) + "\n";
+    const bytes = new TextEncoder().encode(message);
+
+    // 20 bytes per packet for compatibility with default BLE MTU
+    const packetSize = 20;
+
+    for (let i = 0; i < bytes.length; i += packetSize) {
+
+        const packet = bytes.slice(i, i + packetSize);
+
+        await bleCharacteristic.writeValueWithResponse(packet);
+    }
+}
+
+
+// RAISE SOS
+form.addEventListener("submit", async function (event) {
 
     event.preventDefault();
 
     if (!userLocation) {
-        alert("Please capture your GPS location first.");
+        alert("Please capture GPS location first.");
         return;
     }
 
@@ -170,15 +162,86 @@ form.addEventListener("submit", function (event) {
         return;
     }
 
-    alert("Bluetooth test is complete. Full SOS transmission will be enabled in the next step.");
+    const confirmed = confirm(
+        "Are you sure you want to send this emergency SOS?"
+    );
 
+    if (!confirmed) return;
+
+    const sosData = {
+
+        sos_id: "SOS-" + Date.now(),
+
+        name: document.getElementById("name").value.trim(),
+
+        phone: document.getElementById("phone").value.trim(),
+
+        latitude: userLocation.latitude,
+
+        longitude: userLocation.longitude,
+
+        accuracy_metres: userLocation.accuracy,
+
+        disaster: document.getElementById("disaster").value,
+
+        people_trapped: Number(
+            document.getElementById("people").value
+        ),
+
+        medical_assistance:
+            document.getElementById("medical").value,
+
+        timestamp: new Date().toISOString(),
+
+        status: "NEW"
+    };
+
+    try {
+
+        sosBtn.disabled = true;
+        sosBtn.textContent = "SENDING SOS...";
+
+        await sendSOS(sosData);
+
+        const mapURL =
+            "https://www.google.com/maps?q=" +
+            sosData.latitude + "," + sosData.longitude;
+
+        document.getElementById("result").hidden = false;
+
+        document.getElementById("resultMessage").textContent =
+            "SOS transmitted to ESP32. ID: " + sosData.sos_id +
+            ". Person: " + sosData.name +
+            ". Disaster: " + sosData.disaster +
+            ". People trapped: " + sosData.people_trapped;
+
+        document.getElementById("mapLink").href = mapURL;
+
+        document.getElementById("result").scrollIntoView({
+            behavior: "smooth"
+        });
+
+        sosBtn.textContent = "SOS SENT TO ESP32";
+
+        bleStatus.textContent =
+            "SOS data transmitted to ESP32.";
+
+    } catch (error) {
+
+        console.error(error);
+
+        alert("SOS transmission failed: " + error.message);
+
+        sosBtn.disabled = false;
+        sosBtn.textContent = "RAISE SOS";
+    }
 });
 
-// Register service worker once
+
+// REGISTER SERVICE WORKER
 if ("serviceWorker" in navigator) {
     window.addEventListener("load", function () {
         navigator.serviceWorker.register("./service-worker.js")
-            .then(() => console.log("RESQ-LINK app ready"))
-            .catch(error => console.error("Service Worker Error:", error));
+            .catch(error => console.error(error));
     });
 }
