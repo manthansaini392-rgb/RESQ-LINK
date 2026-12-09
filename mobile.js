@@ -5,10 +5,93 @@ const locationStatus = document.getElementById("locationStatus");
 const coordinates = document.getElementById("coordinates");
 const form = document.getElementById("sosForm");
 
+// ESP32 Bluetooth configuration
+const SERVICE_UUID = "12345678-1234-1234-1234-123456789000";
+const CHARACTERISTIC_UUID = "12345678-1234-1234-1234-123456789001";
+
 let userLocation = null;
+let bleDevice = null;
+let bleCharacteristic = null;
+
+// Create Bluetooth controls without changing HTML
+const connectBtn = document.createElement("button");
+connectBtn.type = "button";
+connectBtn.className = "location-btn";
+connectBtn.textContent = "CONNECT TO ESP32";
+
+const bleStatus = document.createElement("div");
+bleStatus.className = "location-status";
+bleStatus.textContent = "Bluetooth not connected.";
+
+locationBtn.insertAdjacentElement("afterend", connectBtn);
+connectBtn.insertAdjacentElement("afterend", bleStatus);
+
+// CONNECT TO ESP32
+connectBtn.addEventListener("click", async function () {
+
+    if (!navigator.bluetooth) {
+        bleStatus.textContent =
+            "Web Bluetooth is not supported in this browser.";
+        return;
+    }
+
+    try {
+        connectBtn.disabled = true;
+        bleStatus.textContent = "Searching for RESQ-LINK ESP32...";
+
+        bleDevice = await navigator.bluetooth.requestDevice({
+            filters: [{ services: [SERVICE_UUID] }]
+        });
+
+        bleStatus.textContent = "Connecting to ESP32...";
+
+        const server = await bleDevice.gatt.connect();
+
+        const service = await server.getPrimaryService(SERVICE_UUID);
+
+        bleCharacteristic =
+            await service.getCharacteristic(CHARACTERISTIC_UUID);
+
+        // Send a short test message (fits in the default BLE packet)
+        const testMessage = new TextEncoder().encode(
+            "BLE_TEST_FROM_PHONE"
+        );
+
+        if (bleCharacteristic.writeValueWithResponse) {
+            await bleCharacteristic.writeValueWithResponse(testMessage);
+        } else {
+            await bleCharacteristic.writeValue(testMessage);
+        }
+
+        bleStatus.textContent =
+            "Connected! Test message sent to ESP32.";
+
+        connectBtn.textContent = "ESP32 CONNECTED";
+
+    } catch (error) {
+
+        console.error("Bluetooth error:", error);
+
+        bleStatus.textContent =
+            "Bluetooth connection failed: " + error.message;
+
+        connectBtn.disabled = false;
+    }
+});
+
+// Handle Bluetooth disconnection
+function handleDisconnect() {
+    bleCharacteristic = null;
+    connectBtn.disabled = false;
+    connectBtn.textContent = "CONNECT TO ESP32";
+    bleStatus.textContent = "ESP32 disconnected.";
+}
+
+if (navigator.bluetooth) {
+    // Device is assigned after selection in the connection handler.
+}
 
 // GET PHONE GPS LOCATION
-
 locationBtn.addEventListener("click", function () {
 
     if (!navigator.geolocation) {
@@ -70,11 +153,9 @@ locationBtn.addEventListener("click", function () {
             maximumAge: 0
         }
     );
-
 });
 
-// RAISE SOS REQUEST
-
+// PREPARE SOS REQUEST
 form.addEventListener("submit", function (event) {
 
     event.preventDefault();
@@ -84,97 +165,20 @@ form.addEventListener("submit", function (event) {
         return;
     }
 
-    const confirmed = confirm(
-        "Are you sure you want to prepare an emergency SOS request?"
-    );
-
-    if (!confirmed) {
+    if (!bleCharacteristic) {
+        alert("Please connect to ESP32 using Bluetooth first.");
         return;
     }
 
-    const sosData = {
-
-        sos_id: "SOS-" + Date.now(),
-
-        name: document.getElementById("name").value.trim(),
-
-        phone: document.getElementById("phone").value.trim(),
-
-        latitude: userLocation.latitude,
-
-        longitude: userLocation.longitude,
-
-        accuracy_metres: userLocation.accuracy,
-
-        disaster: document.getElementById("disaster").value,
-
-        people_trapped: Number(
-            document.getElementById("people").value
-        ),
-
-        medical_assistance:
-            document.getElementById("medical").value,
-
-        timestamp: new Date().toISOString(),
-
-        status: "NEW"
-
-    };
-
-    console.log("SOS RECORD:", sosData);
-
-    const mapURL =
-        "https://www.google.com/maps?q=" +
-        sosData.latitude + "," + sosData.longitude;
-
-    document.getElementById("result").hidden = false;
-
-    document.getElementById("resultMessage").textContent =
-        "Emergency request prepared. ID: " + sosData.sos_id +
-        ". Person: " + sosData.name +
-        ". Disaster: " + sosData.disaster +
-        ". People trapped: " + sosData.people_trapped;
-
-    document.getElementById("mapLink").href = mapURL;
-
-    document.getElementById("result").scrollIntoView({
-        behavior: "smooth"
-    });
-
-    sosBtn.textContent = "SOS REQUEST PREPARED";
-    sosBtn.disabled = true;
+    alert("Bluetooth test is complete. Full SOS transmission will be enabled in the next step.");
 
 });
+
+// Register service worker once
 if ("serviceWorker" in navigator) {
-    window.addEventListener("load", () => {
+    window.addEventListener("load", function () {
         navigator.serviceWorker.register("./service-worker.js")
             .then(() => console.log("RESQ-LINK app ready"))
-            .catch(error => console.error(error));
+            .catch(error => console.error("Service Worker Error:", error));
     });
-}
-
-// Register RESQ-LINK service worker
-
-if ("serviceWorker" in navigator) {
-
-    window.addEventListener("load", function() {
-
-        navigator.serviceWorker.register("./service-worker.js")
-
-            .then(function(registration) {
-                console.log(
-                    "RESQ-LINK App Ready:",
-                    registration.scope
-                );
-            })
-
-            .catch(function(error) {
-                console.error(
-                    "Service Worker Error:",
-                    error
-                );
-            });
-
-    });
-
 }
